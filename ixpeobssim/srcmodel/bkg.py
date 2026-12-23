@@ -27,6 +27,7 @@ import numpy
 from ixpeobssim import IXPEOBSSIM_SRCMODEL
 from ixpeobssim.core.rand import xUnivariateGenerator
 from ixpeobssim.core.spline import xInterpolatedUnivariateSpline
+from ixpeobssim.core.stokes import xModelStokesParameters
 from ixpeobssim.evt.event import xEventList
 from ixpeobssim.evt.fmt import standard_radec_to_xy
 from ixpeobssim.evt.ixpesim import xPhotonList
@@ -439,8 +440,8 @@ class xTemplateInstrumentalBkg(xInstrumentalBkg):
         spec = lambda E, t=None: self.spline(E)
         xInstrumentalBkg.__init__(self, 'Instrumental background', spec, radial_slope)
 
-    def _bkg_polarization(self, mc_energy, irf_set):
-        """Return the (pol_deg, pol_ang) arrays inferred from the I/Q/U
+    def _bkg_modulation(self, mc_energy):
+        """Return the (modulation, phase) arrays inferred from the I/Q/U
         templates at the given event energies, or zeros if polarization is
         disabled or the templates are not loaded.
         """
@@ -450,28 +451,47 @@ class xTemplateInstrumentalBkg(xInstrumentalBkg):
             U = self.pha1u_spline(mc_energy)
             # I can be zero (or negative, due to spline under/overshoot) at some
             # energies---treat those bins as unpolarized rather than dividing by zero.
-            modulation = numpy.where(I > 0., numpy.sqrt(Q**2 + U**2) / I, 0.)
+            q = xModelStokesParameters.normalize(Q, I)
+            u = xModelStokesParameters.normalize(U, I)
             # The I/Q/U templates are built from measured (PHA1Q/PHA1U) Stokes
-            # parameters, i.e., modulation = mu(E) * pol_deg. Since modf.rvs_phi()
-            # multiplies its pol_deg argument by mu(E) again, we must divide it out
-            # here to recover the true polarization degree, or the injected signal
-            # gets diluted by mu(E) twice.
+            # parameters, i.e., modulation = mu(E) * pol_deg.
+            modulation = xModelStokesParameters.polarization_degree(q, u)
+            phase = xModelStokesParameters.polarization_angle(q, u)
+            return modulation, phase
+        return numpy.full(len(mc_energy), 0.), numpy.full(len(mc_energy), 0.)
+
+    def _bkg_polarization(self, mc_energy, irf_set):
+        """Return the (pol_deg, pol_ang) arrays inferred from the I/Q/U
+        templates at the given event energies, or zeros if polarization is
+        disabled or the templates are not loaded.
+        """
+        modulation, pol_ang = self._bkg_modulation(mc_energy)
+        if self.use_polarization:
+            # Since ixpesim will apply the detector response, we must divide
+            # out the modulation factor here to recover the effective polarization
+            # degree, or the injected signal gets diluted by mu(E) twice.
             mu = irf_set.modf(mc_energy)
-            pol_deg = numpy.where(mu > 0., modulation / mu, 0.)
+            pol_deg = numpy.divide(modulation, mu, out=numpy.zeros_like(mu),
+                                   where=mu > 0.)
             # Statistical noise in the Q/U extraction can push pol_deg slightly
-            # above 1, which is unphysical and rejected by modf.rvs_phi().
+            # above 1, which is unphysical.
             pol_deg = numpy.clip(pol_deg, 0., 1.)
-            pol_ang = 0.5 * numpy.arctan2(U, Q)
             return pol_deg, pol_ang
         return numpy.full(len(mc_energy), 0.), numpy.full(len(mc_energy), 0.)
 
     def _rvs_phi(self, mc_energy, irf_set):
-        """Overloaded method---inject polarization via the modulation factor
-        response, since this is what xpobssim (rvs_event_list) actually uses.
+        """Overloaded method---sample the photoelectron azimuthal angles
+        directly from the measured background modulation and phase.
         """
-        pol_deg, pol_ang = self._bkg_polarization(mc_energy, irf_set)
         if self.use_polarization:
-            return irf_set.modf.rvs_phi(mc_energy, pol_deg, pol_ang)
+            modulation, phase = self._bkg_modulation(mc_energy)
+            # Statistical noise in the Q/U extraction can push the modulation
+            # above 1, which would yield a negative probability density.
+            modulation = numpy.clip(modulation, 0., 1.)
+            # The templates already include the detector response, so we can
+            # sample the azimuthal angles directly from the measured modulation
+            # and phase, bypassing the modulation factor.
+            return irf_set.modf.generator.rvs_phi(modulation, phase)
         return xInstrumentalBkg._rvs_phi(self, mc_energy, irf_set)
 
     def rvs_photon_list(self, parent_roi, irf_set, **kwargs):
