@@ -37,6 +37,7 @@ from ixpeobssim.utils.matplotlib_ import plt, plot_arrows
 from ixpeobssim.utils.os_ import check_input_file
 from ixpeobssim.utils.units_ import arcmin_to_degrees, degrees_to_arcsec
 from ixpeobssim.utils.astro import square_sky_grid
+from ixpeobssim.utils.environment import ASTROPY_VERSION
 from ixpeobssim.utils.matplotlib_ import draggable_colorbar
 
 
@@ -539,7 +540,15 @@ class xFITSImageBase:
         # Set up the image normalization. Note we adjust the log_a argument
         # simple_norm() in such a way the powers of ten are equispaced on the screen.
         log_a = vmax / vmin
-        norm = simple_norm(data, stretch, clip=True, log_a=log_a, min_cut=vmin, max_cut=vmax)
+        # Astropy 6.1 renamed min_cut and max_cut to vmin and vmax.
+        # Old names no longer supported since Astropy 8.0.0
+        # See https://docs.astropy.org/en/stable/changelog.html#id284
+        # https://docs.astropy.org/en/stable/changelog.html#id38
+        if ASTROPY_VERSION < '6.1.0':
+            limits = dict(min_cut=vmin, max_cut=vmax)
+        else:
+            limits = dict(vmin=vmin, vmax=vmax)
+        norm = simple_norm(data, stretch, clip=True, log_a=log_a, **limits)
         # Set up the formatter for the color bar.
         if colorbar_format == 'scilog':
             colorbar_format = LogFormatterSciNotation(labelOnlyBase=True)
